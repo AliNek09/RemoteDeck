@@ -1,0 +1,18 @@
+# Working with a Steam Deck through this repository
+
+Use the owner's named profile. Start with `deck doctor`, then use `deck games`
+and `deck game APPID` to resolve installed games and builds. The launcher is
+`./deck` on Linux and WSL or `.\deck.ps1` in Windows PowerShell. Never accept a
+new SSH host key without checking the fingerprint on the physical Deck.
+Keep controller keys, screenshots, game data and operation outputs private.
+
+Use unprivileged commands and touch only the game or files the owner requested.
+Before applying a mod, verify its source, compatible build and contents. Close the
+game before writing, preview the overlay, record the transaction ID, and verify
+the result. Do not edit Steam-managed VDF files while Steam runs. The owner must
+perform any administrator work locally. Never request or enter the owner's password.
+
+For visual work, take a screenshot, verify focus, send one input, and take another
+screenshot after significant actions. Stop on an unexpected payment, login or
+deletion screen. Avoid writing to existing saves unless the task requires it.
+Review third-party plugins before enabling them. See [the README](README.md).

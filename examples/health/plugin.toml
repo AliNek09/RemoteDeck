@@ -1,0 +1,6 @@
+id = "health"
+api = 1
+entry = "main.py"
+
+[commands]
+report = "Print Deck status and installed Steam apps."

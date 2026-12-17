@@ -1,0 +1,611 @@
+"""Sent over authenticated SSH on demand. No packages installed on Deck."""
+
+import base64
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+import zipfile
+
+HOME = Path.home()
+STATE = HOME / ".local/state/codex-deck"
+STEAM = HOME / ".local/share/Steam"
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def vdf(path):
+    """Parse text KeyValues produced by Steam, preserving path separators."""
+    tokens = iter(
+        re.findall(
+            r'"((?:[^"\\]|\\.)*)"|([{}])',
+            re.sub(r"(?m)^\s*//.*$", "", path.read_text(errors="replace")),
+        )
+    )
+
+    def block():
+        out = {}
+        for key, brace in tokens:
+            if brace == "}":
+                break
+            val, br = next(tokens)
+            out[key.lower()] = (
+                block() if br == "{" else re.sub(r'\\(["\\])', r"\1", val)
+            )
+        return out
+
+    return block()
+
+
+def libraries():
+    roots = [
+        STEAM,
+        HOME / ".steam/steam",
+        HOME / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    for root in list(roots):
+        lib = root / "steamapps/libraryfolders.vdf"
+        if lib.is_file():
+            for idx, item in vdf(lib).get("libraryfolders", {}).items():
+                if idx.isdigit():
+                    path = item.get("path", "") if isinstance(item, dict) else item
+                    if Path(path).is_absolute():
+                        roots.append(Path(path))
+    media = Path("/run/media")
+    if media.is_dir():
+        for parent in (media, media / "deck"):
+            if parent.is_dir():
+                roots.extend(parent.glob("*"))
+    return sorted(
+        {(p / "steamapps").resolve() for p in roots if (p / "steamapps").is_dir()}
+    )
+
+
+def games(query=""):
+    libs = libraries()
+    items = []
+    errors = []
+    for lib in libs:
+        for acf in sorted(lib.glob("appmanifest_*.acf")):
+            try:
+                app = vdf(acf)["appstate"]
+                aid = app["appid"]
+                name = app["name"]
+                if not aid.isdigit() or (
+                    query and query != aid and query.casefold() not in name.casefold()
+                ):
+                    continue
+                folder = lib / "common" / app["installdir"]
+                pfx = [
+                    str((p / "compatdata" / aid / "pfx").resolve())
+                    for p in libs
+                    if (p / "compatdata" / aid / "pfx").is_dir()
+                ]
+                items.append(
+                    dict(
+                        appid=aid,
+                        name=name,
+                        build=app.get("buildid"),
+                        folder=str(folder),
+                        installed=folder.is_dir(),
+                        prefixes=sorted(set(pfx)),
+                    )
+                )
+            except (OSError, KeyError, ValueError, StopIteration, TypeError):
+                errors.append(str(acf))
+    return dict(libraries=[str(p) for p in libs], apps=items, unreadable=errors)
+
+
+def proton():
+    roots = set()
+    for lib in libraries():
+        for pat in ("common/Proton*", "../compatibilitytools.d/*"):
+            roots.update(
+                str(p.resolve()) for p in lib.glob(pat) if (p / "proton").is_file()
+            )
+    return dict(
+        tools=sorted(roots),
+        prefixes=sorted(
+            str(p)
+            for lib in libraries()
+            for p in lib.glob("compatdata/*/pfx")
+            if p.is_dir()
+        ),
+    )
+
+
+def status():
+    def read(p):
+        return p.read_text().strip() if p.is_file() else None
+
+    system = {
+        k: v.strip('"')
+        for k, v in (
+            s.split("=", 1)
+            for s in Path("/etc/os-release").read_text().splitlines()
+            if "=" in s
+        )
+    }
+    mode = next(
+        (
+            s
+            for p, s in [
+                ("plasmashell", "Desktop Mode"),
+                ("gamescope(-wl)?", "Gaming Mode"),
+            ]
+            if subprocess.run(["pgrep", "-x", p], stdout=subprocess.DEVNULL).returncode
+            == 0
+        ),
+        "unknown",
+    )
+    tools = {
+        c: shutil.which(c)
+        for c in ("python3", "rsync", "flatpak", "protontricks", "nmcli")
+    }
+    if not tools["protontricks"] and tools["flatpak"]:
+        app = "com.github.Matoking.protontricks"
+        if (
+            subprocess.run(
+                ["flatpak", "info", app],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        ):
+            tools["protontricks"] = "flatpak run " + app
+    return dict(
+        user=HOME.name,
+        mode=mode,
+        host=os.uname().nodename,
+        os=system.get("PRETTY_NAME"),
+        version=system.get("VERSION_ID"),
+        build=system.get("BUILD_ID"),
+        model=read(Path("/sys/class/dmi/id/product_name")),
+        batteries=[
+            dict(percent=read(p / "capacity"), status=read(p / "status"))
+            for p in Path("/sys/class/power_supply").glob("BAT*")
+        ],
+        storage={str(p): shutil.disk_usage(p)._asdict() for p in [HOME, *libraries()]},
+        tools=tools,
+    )
+
+
+def logs(appid, lines=80):
+    if not appid.isdigit() or not 1 <= lines <= 500:
+        raise ValueError("Expected numeric AppID and 1..500 lines")
+    path = HOME / f"steam-{appid}.log"
+    if not path.is_file():
+        raise ValueError(
+            "No Proton log. Launch the game with PROTON_LOG=1 %command% first."
+        )
+    return subprocess.check_output(["tail", "-n", str(lines), str(path)]).decode(
+        errors="replace"
+    )
+
+
+def checked(path):
+    p = Path(path).expanduser()
+    if not p.is_absolute() or ".." in p.parts or p == Path("/") or p == HOME:
+        raise ValueError(f"Expected an absolute file path: {p}")
+    if any(q.is_symlink() for q in (p, *p.parents)):
+        raise ValueError(f"Symlink in path. Check actual destination first: {p}")
+    if (
+        p.is_relative_to(STATE)
+        or p.is_relative_to(HOME / ".config/codex-deck")
+        or p.is_relative_to(HOME / ".ssh")
+    ):
+        raise ValueError(f"Protected path: {p}")
+    return p
+
+
+def files(path):
+    p = checked(path)
+    if p.is_file():
+        return [p]
+    if not p.is_dir():
+        raise ValueError(f"Missing: {p}")
+    result = []
+    for item in sorted(p.rglob("*")):
+        if item.is_symlink() or not (item.is_dir() or item.is_file()):
+            raise ValueError(f"Unsupported file: {item}")
+        if item.is_file():
+            result.append(item)
+    if not result:
+        raise ValueError("Empty directory")
+    return result
+
+
+def unpack(source, target):
+    with zipfile.ZipFile(source) as archive:
+        members = []
+        seen = set()
+        free = shutil.disk_usage(target).free
+        for member in archive.infolist():
+            name = member.filename
+            path = PurePosixPath(name)
+            windows = PureWindowsPath(name)
+            kind = stat.S_IFMT(member.external_attr >> 16)
+            canonical = path.as_posix().casefold()
+            free -= member.file_size
+            if (
+                not path.parts
+                or path.is_absolute()
+                or ".." in path.parts
+                or any(char in name for char in '\\:*?"<>|')
+                or any(
+                    any(ord(char) < 32 for char in part) or part.endswith((" ", "."))
+                    for part in path.parts
+                )
+                or windows.is_reserved()
+                or any(PureWindowsPath(part).is_reserved() for part in path.parts)
+                or canonical in seen
+                or kind not in (0, stat.S_IFREG, stat.S_IFDIR)
+                or free < 0
+                or len(seen) >= 50000
+            ):
+                raise ValueError(f"Unsafe ZIP member: {name}")
+            seen.add(canonical)
+            if not member.is_dir():
+                members.append((member, path.parts))
+        for member, parts in members:
+            destination = target.joinpath(*parts)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as stream, destination.open("xb") as output:
+                shutil.copyfileobj(stream, output)
+
+
+def bundle_in(tx):
+    root = opdir(tx)
+    unpack(root / "upload.zip", root / "in")
+    (root / "upload.zip").unlink()
+    return {"unpacked": True}
+
+
+def bundle_out(path):
+    batch = files(path)
+    root = opdir(stage()["tx"])
+    original = checked(path)
+    hashes = {}
+    try:
+        with zipfile.ZipFile(root / "download.zip", "x") as archive:
+            for item in batch:
+                name = (
+                    item.relative_to(original).as_posix()
+                    if original.is_dir()
+                    else item.name
+                )
+                hashes[name] = digest(item)
+                archive.write(item, name)
+    except BaseException:
+        shutil.rmtree(root)
+        raise
+    return dict(
+        path=str(root / "download.zip"),
+        tx=root.name,
+        folder=original.is_dir(),
+        hashes=hashes,
+    )
+
+
+def discard(tx):
+    root = opdir(tx)
+    if not (root / "manifest.json").exists():
+        shutil.rmtree(root)
+    return {"discarded": not root.exists()}
+
+
+def writable(path):
+    p = checked(path)
+    if not p.is_relative_to(HOME) and not any(
+        p.is_relative_to(lib) for lib in libraries()
+    ):
+        raise ValueError(f"Destination outside Deck home and Steam libraries: {p}")
+    if (
+        p.is_relative_to(HOME / ".config/systemd/user")
+        or p.is_relative_to(HOME / ".config/autostart")
+        or p.name.casefold()
+        in {
+            "shortcuts.vdf",
+            "localconfig.vdf",
+            "config.vdf",
+            "libraryfolders.vdf",
+            "loginusers.vdf",
+            "sharedconfig.vdf",
+        }
+    ):
+        raise ValueError(f"Protected write destination: {p}")
+    return p
+
+
+def inventory(path):
+    return {str(p): digest(p) for p in files(path)}
+
+
+def opdir(tx):
+    if not re.fullmatch("[a-f0-9]{32}", tx):
+        raise ValueError("Bad operation ID")
+    return STATE / tx
+
+
+def stage():
+    tx = uuid.uuid4().hex
+    inbox = opdir(tx) / "in"
+    inbox.mkdir(parents=True, mode=0o700)
+    return dict(tx=tx, path=str(inbox))
+
+
+def ensure_closed(appid):
+    if not appid:
+        return
+    if not appid.isdigit():
+        raise ValueError("Expected AppID")
+    for env in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if any(
+                k + b"=" + appid.encode() in env.read_bytes().split(b"\0")
+                for k in (b"SteamAppId", b"SteamGameId", b"STEAM_COMPAT_APP_ID")
+            ):
+                raise ValueError("Exit the game first")
+        except OSError:
+            continue
+
+
+def replace(src, dst, mode, expected):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".codex-", dir=dst.parent)
+    os.close(fd)
+    tmp = Path(tmp)
+    try:
+        shutil.copyfile(src, tmp)
+        tmp.chmod(mode & 0o777)
+        if digest(tmp) != expected:
+            raise ValueError("Copy checksum mismatch")
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def journal(root, data):
+    temp = root / "manifest.tmp"
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp, root / "manifest.json")
+
+
+def checksum(path):
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError(f"Expected file: {path}")
+    return digest(path)
+
+
+def change(
+    path,
+    tx=None,
+    folder=False,
+    source="",
+    version="",
+    appid="",
+    expected=None,
+    build="",
+    restore_from=None,
+):
+    if build:
+        matches = [
+            x for x in games(appid)["apps"] if x["appid"] == appid and x["installed"]
+        ]
+        if (
+            len(matches) != 1
+            or matches[0]["folder"] != path
+            or matches[0]["build"] != build
+        ):
+            raise ValueError("Build or directory changed")
+    if restore_from:
+        old = opdir(restore_from)
+        manifest = json.loads((old / "manifest.json").read_text(encoding="utf-8"))
+        if manifest["state"] != "backup":
+            raise ValueError("Use rollback for a modification")
+        pairs = [
+            (writable(item["path"]), old / str(i))
+            for i, item in enumerate(manifest["files"])
+        ]
+        expected = {str(i): item["before"] for i, item in enumerate(manifest["files"])}
+        inbox = old
+        tx = stage()["tx"]
+        source = "restore " + restore_from
+    elif not tx:
+        tx = stage()["tx"]
+        pairs = [(p, None) for p in files(path)]
+    else:
+        inbox = opdir(tx) / "in"
+        if (opdir(tx) / "manifest.json").exists():
+            raise ValueError("Transaction already used")
+        staged = sorted(inbox.rglob("*"))
+        if any(p.is_symlink() for p in staged):
+            raise ValueError("Unexpected symlink")
+        payload = [p for p in staged if p.is_file()]
+        if (
+            not payload
+            or {p.relative_to(inbox).as_posix(): digest(p) for p in payload} != expected
+        ):
+            raise ValueError("Uploaded files do not match local checksums")
+        if not folder and len(payload) != 1:
+            raise ValueError("Expected one file")
+        dest = writable(path)
+        if folder and not dest.is_dir():
+            raise ValueError("Destination directory does not exist")
+        pairs = [
+            (writable(dest / p.relative_to(inbox) if folder else dest), p)
+            for p in payload
+        ]
+    ensure_closed(appid)
+    root = opdir(tx)
+    data = dict(
+        tx=tx,
+        source=source,
+        version=version,
+        appid=appid,
+        build=build,
+        state="preparing",
+        files=[],
+        created_dirs=[],
+    )
+    journal(root, data)
+    for idx, (dst, src) in enumerate(pairs):
+        before = checksum(dst)
+        mode = stat.S_IMODE(dst.stat().st_mode) if before else 0o644
+        if before:
+            save = root / str(idx)
+            shutil.copy2(dst, save)
+            if digest(save) != before:
+                raise ValueError(f"Backup changed: {dst}")
+        if src:
+            for directory in dst.parents:
+                if directory.exists():
+                    break
+                if str(directory) not in data["created_dirs"]:
+                    data["created_dirs"].append(str(directory))
+        data["files"].append(
+            dict(
+                path=str(dst),
+                before=before,
+                mode=mode,
+                after=expected[src.relative_to(inbox).as_posix()] if src else None,
+            )
+        )
+    data["state"] = "pending" if expected else "backup"
+    journal(root, data)
+    if expected:
+        for (dst, src), entry in zip(pairs, data["files"]):
+            if checksum(writable(dst)) != entry["before"]:
+                raise ValueError(f"File changed during update: {dst}")
+            replace(src, dst, entry["mode"], entry["after"])
+            if digest(dst) != entry["after"]:
+                raise ValueError(f"Checksum mismatch: {dst}")
+        data["state"] = "applied"
+        journal(root, data)
+        shutil.rmtree(root / "in")
+    return data
+
+
+def restore(tx):
+    return change("", restore_from=tx)
+
+
+def rollback(tx):
+    root = opdir(tx)
+    data = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    if data["state"] not in ("applied", "pending", "rolled_back"):
+        raise ValueError("No changes to roll back. Manual backups are available by ID.")
+    ensure_closed(data["appid"])
+    edits = []
+    for idx, entry in enumerate(data["files"]):
+        p = writable(entry["path"])
+        current = checksum(p)
+        if current == entry["before"]:
+            continue
+        if current != entry["after"] or data["state"] == "rolled_back":
+            raise ValueError(f"Rollback conflict: {p}")
+        saved = root / str(idx)
+        if entry["before"] and digest(saved) != entry["before"]:
+            raise ValueError("Backup damaged")
+        edits.append((p, saved, entry))
+    for p, saved, e in edits:
+        if checksum(checked(p)) != e["after"]:
+            raise ValueError(f"Rollback conflict: {p}")
+        if e["before"]:
+            replace(saved, p, e["mode"], e["before"])
+        else:
+            p.unlink()
+    for directory in sorted(data["created_dirs"], key=len, reverse=True):
+        try:
+            checked(directory).rmdir()
+        except OSError:
+            pass
+    data["state"] = "rolled_back"
+    journal(root, data)
+    return data
+
+
+def history():
+    return [
+        {
+            k: v
+            for k, v in json.loads(p.read_text(encoding="utf-8")).items()
+            if k != "files"
+        }
+        for p in sorted(
+            STATE.glob("*/manifest.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+    ]
+
+
+@contextmanager
+def lock():
+    import fcntl
+
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE / "lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+if __name__ == "__main__":
+    action = sys.argv[1]
+    kwargs = json.loads(base64.b64decode(globals()["payload"]))
+    actions = {
+        fn.__name__: fn
+        for fn in (
+            status,
+            games,
+            proton,
+            logs,
+            stage,
+            inventory,
+            bundle_in,
+            bundle_out,
+            discard,
+            change,
+            rollback,
+            history,
+            restore,
+        )
+    }
+    try:
+        if action in (
+            "stage",
+            "change",
+            "rollback",
+            "restore",
+            "bundle_in",
+            "bundle_out",
+            "discard",
+        ):
+            with lock():
+                result = actions[action](**kwargs)
+        else:
+            result = actions[action](**kwargs)
+        print(json.dumps(result, ensure_ascii=False))
+    except (
+        ValueError,
+        OSError,
+        KeyError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ) as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(1)

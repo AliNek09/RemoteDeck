@@ -1,0 +1,16 @@
+.local/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.deb
+*.key
+*.pem
+*.pub
+*.log
+.env
+backups/
+downloads/
+
+results/
+dist/
