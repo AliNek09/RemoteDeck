@@ -1,5 +1,7 @@
 # Working with a Steam Deck through this repository
 
+For a new installation, follow the [first-time agent setup guide](docs/agent-install.md).
+
 Use the owner's named profile. Start with `deck doctor`, then use `deck games`
 and `deck game APPID` to resolve installed games and builds. The launcher is
 `./deck` on Linux and WSL or `.\deck.ps1` in Windows PowerShell. Never accept a

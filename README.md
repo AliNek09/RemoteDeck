@@ -10,6 +10,9 @@ recipe, or have your agent write a plugin and install it from a folder or ZIP.
 
 ## Use it with an agent
 
+If the agent is setting up RemoteDeck for the first time, send it the
+[first-time agent setup guide](docs/agent-install.md).
+
 After pairing, open this repository in an agent with terminal access on your
 computer and point it to [AGENTS.md](AGENTS.md). Give it a task like this:
 

@@ -26,6 +26,7 @@ FILES = (
     "bridge/profiles.py",
     "bridge/visual.py",
     "bridge/worker.py",
+    "docs/agent-install.md",
     "docs/configuration.md",
     "docs/extensions.md",
     "examples/health/main.py",
