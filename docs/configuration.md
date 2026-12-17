@@ -4,7 +4,9 @@ A named controller profile is selected with `--profile NAME` before the
 command. Its directory lives under `%LOCALAPPDATA%\SteamDeckBridge\profiles`
 on Windows, or under `${XDG_CONFIG_HOME:-~/.config}/steam-deck-bridge/profiles`
 on Linux and WSL. Keep WSL private keys on its Linux filesystem. Windows
-OpenSSH checks key access permissions using Windows ACLs.
+OpenSSH checks key access permissions using Windows ACLs. RemoteDeck keeps
+the original profile paths so existing installations can keep their keys
+and settings after the project rename.
 
 A minimal `profile.toml` looks like this.
 

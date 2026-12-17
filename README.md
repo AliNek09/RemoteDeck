@@ -1,4 +1,4 @@
-# Steam Deck Bridge
+# RemoteDeck
 
 Manage your own Steam Deck over a trusted local network from a terminal or a
 coding agent such as Codex. Inspect installed games, transfer and back up files,

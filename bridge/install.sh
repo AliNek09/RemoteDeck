@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Steam Deck Bridge. Run as deck in Desktop Mode.
+# RemoteDeck. Run as deck in Desktop Mode.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -146,7 +146,7 @@ if ! systemctl --user is-active --quiet codex-deck.service || ! (echo >/dev/tcp/
     die "SSH did not start"
 fi
 trap - EXIT INT TERM
-echo "Steam Deck Bridge ready: $addr port $port"
+echo "RemoteDeck ready: $addr port $port"
 ssh-keygen -lf host.pub
 echo "Stop: systemctl --user disable --now codex-deck"
 echo "Remove: bash ~/.config/codex-deck/remove"

@@ -2,7 +2,7 @@
 import sys
 
 if sys.version_info < (3, 11):
-    raise SystemExit("Steam Deck Bridge requires Python 3.11 or newer.")
+    raise SystemExit("RemoteDeck requires Python 3.11 or newer.")
 
 from bridge.cli import main  # noqa: E402
 

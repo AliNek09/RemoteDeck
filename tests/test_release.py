@@ -133,4 +133,4 @@ class ReleaseTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertIn("Steam Deck Bridge", result.stdout)
+        self.assertIn("RemoteDeck", result.stdout)

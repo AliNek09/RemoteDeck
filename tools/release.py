@@ -39,7 +39,7 @@ FILES = (
 def main():
     folder = ROOT / "dist"
     folder.mkdir(exist_ok=True)
-    package = f"steam-deck-bridge-{VERSION}"
+    package = f"remotedeck-{VERSION}"
     output = folder / f"{package}.zip"
     temp = output.with_suffix(".tmp")
     try:

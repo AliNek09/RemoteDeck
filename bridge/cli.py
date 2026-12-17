@@ -16,7 +16,7 @@ from .visual import screen, send
 
 def parser():
     cli = argparse.ArgumentParser(
-        prog="deck", description="Steam Deck Bridge • SSH over home Wi-Fi"
+        prog="deck", description="RemoteDeck • SSH over home Wi-Fi"
     )
     cli.add_argument("--ip", help="Override Steam discovery")
     cli.add_argument("--profile", default="default", help="Controller profile name")
