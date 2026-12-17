@@ -123,7 +123,7 @@ class BridgeTests(unittest.TestCase):
         prefix.mkdir(parents=True)
         game = w.games("77")["apps"][0]
         self.assertEqual(game["build"], "9")
-        self.assertEqual(game["prefixes"], [str(prefix)])
+        self.assertEqual(game["prefixes"], [str(prefix.resolve())])
         self.assertTrue(game["installed"])
         with self.assertRaisesRegex(ValueError, "Build"):
             w.change(game["folder"], appid="77", build="10")
