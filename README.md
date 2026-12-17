@@ -32,16 +32,22 @@ Clone the repository or unpack the source ZIP. Your computer needs `ssh`,
 `scp`, `ssh-keygen`, and `ssh-keyscan` on PATH. If needed, run `chmod +x deck`
 on Linux or WSL. On Windows, `python.exe .\deck` is also supported.
 
-1. Connect both devices to the same trusted LAN. In the Deck's Desktop Mode,
-   find its IPv4 address in the network settings. The examples use
-   `192.168.1.20` for the Deck, `192.168.1.10` for the computer, and
-   `192.168.1.0/24` for their network. Substitute your own values. In PowerShell,
-   use `.\deck.ps1` in place of `./deck` throughout this guide.
+1. Connect both devices to the same trusted LAN. Find the values below and
+   replace the placeholders in the commands. In PowerShell, use `.\deck.ps1`
+   in place of `./deck`.
+
+   - `DECK_IP` — the Deck's IPv4 address in its Desktop Mode network settings.
+   - `PC_IP` — your computer's LAN IPv4 address. On Windows, including WSL 2
+     NAT, get it from the active Windows network adapter with `ipconfig`.
+     On Linux, use `ip -4 addr`.
+   - `LAN_CIDR` — your LAN's network address and prefix length. Use the
+     network that contains both addresses.
+
 2. On the computer, create a profile and generate the Deck installer.
 
    ```sh
-   ./deck profile init default --ip 192.168.1.20 --lan 192.168.1.0/24
-   ./deck bootstrap --pc 192.168.1.10 --output deck-install.sh
+   ./deck profile init default --ip DECK_IP --lan LAN_CIDR
+   ./deck bootstrap --pc PC_IP --output deck-install.sh
    ```
 
 3. Transfer `deck-install.sh` to the Deck, for example by USB. In Konsole,
@@ -56,7 +62,7 @@ on Linux or WSL. On Windows, `python.exe .\deck` is also supported.
    ./deck games
    ```
 
-You can also use `./deck serve --pc 192.168.1.10` for a five-minute,
+You can also use `./deck serve --pc PC_IP` for a five-minute,
 one-use download. Run the printed command in Konsole and check the SHA-256
 before running the installer. With default WSL 2 NAT, use manual transfer.
 
