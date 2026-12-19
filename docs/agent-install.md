@@ -67,7 +67,8 @@ verified. Continue with the requested task using that profile.
 ## If setup stops
 
 - **Deck asleep or unreachable** — ask the owner to wake it and check the
-  network. For a changed address, use `./deck --profile home --ip NEW_IP doctor`.
+  network. To find a changed address, use `./deck --profile home locate`.
+  If the new IP is known, use `./deck --profile home --ip NEW_IP doctor`.
 - **Host-key mismatch** — stop and compare the fingerprint with the physical
   Deck. Keep the existing pin until the owner verifies the change.
 - **Installer reports an existing service** — check the matching controller

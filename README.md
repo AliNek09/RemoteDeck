@@ -188,7 +188,8 @@ how to call RemoteDeck from a plugin.
 
 The SSH key grants access to the `deck` user's files and processes. Keep it
 private and use the connection on a trusted LAN. If the IP changes, run
-`./deck --ip NEW_IP doctor`. Verify changed host keys on the physical Deck.
+`./deck locate` to find the already-paired Deck by its pinned SSH key.
+Use `./deck --ip NEW_IP doctor` when you know the new address. Verify changed host keys on the physical Deck.
 Run any required administrator commands yourself in Konsole on the Deck. See
 [configuration and recovery](docs/configuration.md) to stop or remove access.
 
