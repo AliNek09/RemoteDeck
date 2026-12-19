@@ -1,4 +1,5 @@
 import argparse
+import base64
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -55,6 +56,58 @@ class ReleaseTests(unittest.TestCase):
             connect.discover("10.30.0.8", state, settings)
         with self.assertRaises(ValueError):
             profiles.directory("../bad")
+
+    def test_locate_matches_only_pinned_key(self):
+        expected = base64.b64encode(b"pinned host key").decode()
+        other = base64.b64encode(b"other host key").decode()
+        pin = self.root / "known_hosts"
+        pin.write_text(f"{connect.ALIAS} ssh-ed25519 {expected}\n")
+        cached = self.root / "address"
+        cached.write_text("10.20.30.1")
+        settings = {"lan": "10.20.30.0/29", "port": 2022}
+
+        def scanner(command, **kwargs):
+            self.assertEqual(command[0], "ssh-keyscan")
+            self.assertEqual(
+                kwargs["input"].splitlines(), [f"10.20.30.{i}" for i in range(1, 7)]
+            )
+            output = f"[10.20.30.2]:2022 ssh-ed25519 {other}\n[10.20.30.5]:2022 ssh-ed25519 {expected}\n"
+            return subprocess.CompletedProcess(command, 0, stdout=output)
+
+        with (
+            patch.object(connect.subprocess, "run", side_effect=scanner),
+            patch.object(
+                connect.Device, "run", return_value=b"deck\n", autospec=True
+            ) as login,
+        ):
+            result = connect.locate(self.root, settings, self.root / "identity")
+            self.assertEqual(result["ip"], "10.20.30.5")
+            self.assertEqual(login.call_args.args[0].ip, "10.20.30.5")
+            self.assertEqual(cached.read_text().strip(), "10.20.30.5")
+        self.assertEqual(pin.read_text(), f"{connect.ALIAS} ssh-ed25519 {expected}\n")
+
+    def test_locate_no_match_does_not_update_pin_or_address(self):
+        expected = base64.b64encode(b"pinned host key").decode()
+        pin = self.root / "known_hosts"
+        pin.write_text(f"{connect.ALIAS} ssh-ed25519 {expected}\n")
+        cached = self.root / "address"
+        cached.write_text("10.20.30.1")
+        settings = {"lan": "10.20.30.0/29", "port": 2022}
+        with (
+            patch.object(
+                connect.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 1, stdout=""),
+            ),
+            patch.object(connect.Device, "run") as login,
+        ):
+            with self.assertRaisesRegex(ValueError, "not found"):
+                connect.locate(self.root, settings, self.root / "identity")
+            login.assert_not_called()
+        self.assertEqual(cached.read_text(), "10.20.30.1")
+        self.assertEqual(pin.read_text(), f"{connect.ALIAS} ssh-ed25519 {expected}\n")
+        with self.assertRaisesRegex(ValueError, "subnet"):
+            connect.locate(self.root, settings, self.root / "identity", "10.20.31.0/29")
 
     def test_transfer_and_rollback_unicode_overlay(self):
         home = self.root / "deck"

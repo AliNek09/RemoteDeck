@@ -8,7 +8,7 @@ import subprocess
 from zipfile import BadZipFile
 
 from . import bootstrap, plugins, profiles
-from .connect import Device, KEY, discover, fingerprint
+from .connect import Device, KEY, discover, fingerprint, locate
 from .ops import pull, smoke, unpack, upload
 from .worker import files
 from .visual import screen, send
@@ -58,6 +58,11 @@ def parser():
     run.add_argument("--apply", action="store_true")
     cmds.add_parser("pair", help="Verify host key from Deck display").add_argument(
         "fingerprint"
+    )
+    cmds.add_parser(
+        "locate", help="Find a paired Deck on the configured LAN"
+    ).add_argument(
+        "--subnet", help="Narrow the search to a CIDR inside the profile LAN"
     )
     for name, desc in [
         ("status", "OS, storage and battery"),
@@ -191,8 +196,12 @@ def handle(a):
                 subprocess.run([*profiles.launcher(), *prefix, *step], check=True)
             return None
         return {"recipe": a.name, "steps": steps, "applied": False}
-    ip = discover(a.ip, state, settings)
     identity = KEY if settings.get("legacy") else state / "identity"
+    if a.cmd == "locate":
+        if a.ip:
+            raise ValueError("Use --subnet with locate, or --ip with doctor")
+        return locate(state, settings, identity, a.subnet)
+    ip = discover(a.ip, state, settings)
     d = Device(ip, key=identity, state=state, port=settings.get("port", 2022))
     if a.cmd in ("bootstrap", "serve"):
         pc = profiles.address(a.pc, profiles.network(settings["lan"]))

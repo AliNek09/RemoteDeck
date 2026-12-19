@@ -18,8 +18,9 @@ allow_exec = false
 # steam_log = "/absolute/path/to/Steam/logs/remote_connections.txt"
 ```
 
-A manual `--ip` takes precedence over a recent entry in the optional Steam log,
-then the last successful address, then the initial `ip` in the profile. PC and
+A manual `--ip` takes precedence over a recent entry in the optional Steam log
+that is newer than the last successful connection, then the last successful
+address, then the initial `ip` in the profile. PC and
 Deck must use distinct addresses in the configured private IPv4 LAN. A port
 change requires a matching Deck-side installation.
 
@@ -37,6 +38,17 @@ Deck service or its history. Verify with `./deck --profile home doctor`.
 A checkout with the original `.local` pin and address can still use those
 files when no named default profile exists. Transfer private keys between
 operating systems only through a trusted local channel and protect each copy.
+
+## Find a paired Deck after an address change
+
+Run `./deck --profile home locate` when the saved IP no longer responds. The
+command checks only the configured private LAN and SSH port, matches the
+existing pinned host key, and saves the address after authenticating as
+`deck`. The pin is never replaced. On a network larger than 1024 addresses,
+specify a smaller CIDR within the profile LAN with `--subnet CIDR`.
+
+Wake the Deck and connect it to the trusted network before searching. Run
+`doctor` when the command finds a match.
 
 ## Mod and transfer recovery
 

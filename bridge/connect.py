@@ -24,7 +24,7 @@ PATTERN = re.compile(
 )
 
 
-def latest(log, net):
+def latest(log, net, since=0):
     if not log.is_file():
         return None
     with log.open("rb") as stream:
@@ -34,11 +34,8 @@ def latest(log, net):
         match = PATTERN.match(line)
         if match:
             try:
-                if (
-                    -60
-                    <= time.time() - datetime.fromisoformat(match[1]).timestamp()
-                    <= 900
-                ):
+                seen = datetime.fromisoformat(match[1]).timestamp()
+                if seen >= since and -60 <= time.time() - seen <= 900:
                     return address(match[2], net)
             except ValueError:
                 continue
@@ -49,11 +46,12 @@ def discover(manual, state, settings):
     net = network(settings["lan"])
     if manual:
         return address(manual, net)
+    cached = state / "address"
     if settings.get("steam_log"):
-        found = latest(Path(settings["steam_log"]).expanduser(), net)
+        since = cached.stat().st_mtime if cached.is_file() else 0
+        found = latest(Path(settings["steam_log"]).expanduser(), net, since)
         if found:
             return found
-    cached = state / "address"
     return address(
         cached.read_text().strip() if cached.is_file() else settings["ip"], net
     )
@@ -63,6 +61,62 @@ def fingerprint(key):
     return "SHA256:" + base64.b64encode(
         hashlib.sha256(base64.b64decode(key, validate=True)).digest()
     ).decode().rstrip("=")
+
+
+def locate(state, settings, key, subnet=None):
+    """Recover the address of an already-paired Deck on its private LAN."""
+    configured = network(settings["lan"])
+    target = network(subnet) if subnet else configured
+    if not target.subnet_of(configured) or target.num_addresses > 1024:
+        raise ValueError(
+            "Choose a subnet within the profile LAN with at most 1024 addresses"
+        )
+    pin = state / "known_hosts"
+    if not pin.is_file():
+        raise ValueError("Pair the Deck before searching for its address")
+    fields = pin.read_text(encoding="ascii").split()
+    if len(fields) != 3 or fields[:2] != [ALIAS, "ssh-ed25519"]:
+        raise ValueError("Invalid host key pin")
+    expected = fields[2]
+    seen = fingerprint(expected)
+    port = int(settings.get("port", PORT))
+    if not 1024 <= port <= 65535:
+        raise ValueError("Port must be in 1024..65535")
+
+    hosts = [str(ip) for ip in target.hosts()]
+    matches = set()
+    for start in range(0, len(hosts), 128):
+        batch = hosts[start : start + 128]
+        scan = subprocess.run(
+            ["ssh-keyscan", "-T", "2", "-p", str(port), "-t", "ed25519", "-f", "-"],
+            input="\n".join(batch) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        allowed = {f"[{ip}]:{port}": ip for ip in batch}
+        for line in scan.stdout.splitlines():
+            parts = line.split()
+            if (
+                len(parts) == 3
+                and parts[1] == "ssh-ed25519"
+                and parts[0] in allowed
+                and hmac.compare_digest(parts[2], expected)
+            ):
+                matches.add(allowed[parts[0]])
+    if not matches:
+        raise ValueError(
+            "Paired Deck not found. Check power, Wi-Fi and the selected subnet."
+        )
+    if len(matches) != 1:
+        raise ValueError(
+            "More than one address matches the pinned host key. Check the Deck locally."
+        )
+    device = Device(matches.pop(), key=key, state=state, port=port)
+    if device.run(["id", "-un"], capture=True).strip() != b"deck":
+        raise ValueError("Unexpected remote user")
+    device.remember()
+    return {"ip": device.ip, "port": port, "fingerprint": seen}
 
 
 class Device:
