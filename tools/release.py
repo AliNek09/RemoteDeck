@@ -14,6 +14,7 @@ FILES = (
     "AGENTS.md",
     "LICENSE",
     "README.md",
+    "assets/remotedeck-cover.png",
     "deck",
     "deck.ps1",
     "bridge/__init__.py",
@@ -49,7 +50,9 @@ def main():
                 source = ROOT / name
                 if source.is_symlink() or not source.resolve().is_relative_to(ROOT):
                     raise ValueError(f"Invalid release file: {name}")
-                data = source.read_bytes().replace(b"\r\n", b"\n")
+                data = source.read_bytes()
+                if source.suffix != ".png":
+                    data = data.replace(b"\r\n", b"\n")
                 if (b"PRIVATE KEY" + b"-----") in data:
                     raise ValueError(f"Private key marker in release file: {name}")
                 entry = zipfile.ZipInfo(f"{package}/{name}")

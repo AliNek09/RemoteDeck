@@ -1,8 +1,13 @@
 # RemoteDeck
 
+![RemoteDeck — terminal connected to a Steam Deck](assets/remotedeck-cover.png)
+
 RemoteDeck lets you work on your Steam Deck from your computer, using a
-terminal or a coding agent such as Codex. Pair it once over your local network
-to inspect games, test mods, copy saves, and see what's on the Deck's screen.
+terminal or a coding agent. Pair it once over your local network to inspect
+games, test mods, copy saves, and see what's on the Deck's screen.
+
+Designed for agents with terminal and local file access, including Claude Code,
+Codex, Qwen Code, and other compatible coding agents.
 
 **Plug and play for your own workflows.** The starter kit handles SSH, file
 transfers, backups, screenshots, and input. Reuse those commands in a TOML
