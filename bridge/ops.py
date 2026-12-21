@@ -47,7 +47,7 @@ def upload(dev, local, remote, **info):
     )
 
 
-def pull(dev, remote, local):
+def pull(dev, remote, local, *, save_id=None):
     destination = Path(local).expanduser().absolute()
     if destination.exists() or destination.is_symlink():
         raise ValueError("Choose a new local destination")
@@ -56,7 +56,11 @@ def pull(dev, remote, local):
         bundle = Path(tmp) / "bundle.zip"
         content = Path(tmp) / "content"
         content.mkdir()
-        snapshot = dev.rpc("bundle_out", path=remote)
+        snapshot = (
+            dev.rpc("save_export", tx=save_id)
+            if save_id
+            else dev.rpc("bundle_out", path=remote)
+        )
         try:
             dev.transfer(bundle, snapshot["path"], pull=True)
         finally:

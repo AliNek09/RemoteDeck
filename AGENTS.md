@@ -22,3 +22,7 @@ uses AppID 769. `deck key 769 ctrl+1` opens the Steam menu, and
 `deck key 769 ctrl+2` toggles Quick Access (including Decky if installed). Stop on an unexpected payment, login or
 deletion screen. Avoid writing to existing saves unless the task requires it.
 Review third-party plugins before enabling them. See [the README](README.md).
+
+For visual work prefer `deck observe` and use its snapshot ID with
+`--from ID --observe`. Use `deck diagnose` for evidence, and the benchmark
+and save workflows in [docs/workflows.md](docs/workflows.md).

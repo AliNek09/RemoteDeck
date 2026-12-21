@@ -348,6 +348,254 @@ def stage():
     return dict(tx=tx, path=str(inbox))
 
 
+def save_scan(appid, paths):
+    if not appid.isdecimal():
+        raise ValueError("Expected AppID")
+    if not paths:
+        matches = [g for g in games(appid)["apps"] if g["appid"] == appid]
+        executable = shutil.which("ludusavi")
+        command_prefix = [executable] if executable else []
+        if not command_prefix and shutil.which("flatpak"):
+            flatpak = "com.github.mtkennerly.ludusavi"
+            if (
+                subprocess.run(
+                    ["flatpak", "info", flatpak], capture_output=True
+                ).returncode
+                == 0
+            ):
+                command_prefix = ["flatpak", "run", flatpak]
+        if command_prefix and len(matches) == 1:
+            command = [
+                *command_prefix,
+                "--no-manifest-update",
+                "backup",
+                "--preview",
+                "--api",
+                matches[0]["name"],
+            ]
+            for prefix in matches[0]["prefixes"]:
+                command.extend(["--wine-prefix", prefix])
+            try:
+                report = json.loads(subprocess.check_output(command, timeout=30))
+                for entry in report.get("games", {}).values():
+                    paths.extend(entry.get("files", {}).keys())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    verified = []
+    for path in paths:
+        p = checked(path)
+        if p.exists():
+            verified.append(str(writable(p)))
+    return {"appid": appid, "paths": sorted(set(verified))}
+
+
+def save_backup(appid, paths):
+    ensure_closed(appid)
+    verified = save_scan(appid, paths)["paths"]
+    if not verified:
+        raise ValueError("No save paths")
+    tx = stage()["tx"]
+    root = opdir(tx)
+    result = {
+        "tx": tx,
+        "source": "saves",
+        "appid": appid,
+        "version": "",
+        "build": "",
+        "state": "preparing",
+        "files": [],
+        "created_dirs": [],
+    }
+    journal(root, result)
+    batch = sorted({writable(p) for path in verified for p in files(path)})
+    for idx, path in enumerate(batch):
+        before = digest(path)
+        shutil.copy2(path, root / str(idx))
+        if digest(root / str(idx)) != before:
+            raise ValueError("Save changed during backup")
+        result["files"].append(
+            dict(
+                path=str(path),
+                before=before,
+                after=None,
+                mode=stat.S_IMODE(path.stat().st_mode),
+            )
+        )
+    ensure_closed(appid)
+    result["state"] = "backup"
+    journal(root, result)
+    return result
+
+
+def save_export(tx):
+    source = opdir(tx)
+    manifest = json.loads((source / "manifest.json").read_text())
+    if manifest["source"] != "saves" or manifest["state"] != "backup":
+        raise ValueError("Expected completed save backup")
+    stage_id = stage()["tx"]
+    root = opdir(stage_id)
+    hashes = {"manifest.json": digest(source / "manifest.json")}
+    try:
+        with zipfile.ZipFile(root / "download.zip", "x") as archive:
+            archive.write(source / "manifest.json", "manifest.json")
+            for idx, entry in enumerate(manifest["files"]):
+                original = source / str(idx)
+                if digest(original) != entry["before"]:
+                    raise ValueError("Backup checksum mismatch")
+                name = f"files/{idx}"
+                archive.write(original, name)
+                hashes[name] = entry["before"]
+    except BaseException:
+        shutil.rmtree(root)
+        raise
+    return dict(
+        path=str(root / "download.zip"), tx=stage_id, folder=True, hashes=hashes
+    )
+
+
+def telemetry(seconds):
+    import time
+
+    if not 5 <= seconds <= 600:
+        raise ValueError("Duration out of range")
+    results = []
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        sample = {
+            "elapsed": time.monotonic() - start,
+            "battery_watts": None,
+            "battery_energy_wh": None,
+            "gpu_clock_mhz": None,
+            "cpu_temp_c": None,
+            "gpu_temp_c": None,
+        }
+        for battery in Path("/sys/class/power_supply").glob("BAT*"):
+            try:
+                if (battery / "status").read_text().strip() == "Discharging":
+                    sample["battery_watts"] = (
+                        int((battery / "power_now").read_text()) / 1e6
+                    )
+            except OSError:
+                pass
+        for sensor in Path("/sys/class/hwmon").glob("hwmon*/temp*_input"):
+            try:
+                temperature = int(sensor.read_text()) / 1000
+                kind = (sensor.parent / "name").read_text().strip()
+                if kind == "amdgpu":
+                    sample["gpu_temp_c"] = max(
+                        temperature, sample["gpu_temp_c"] or temperature
+                    )
+                elif kind in ("k10temp", "acpitz"):
+                    sample["cpu_temp_c"] = max(
+                        temperature, sample["cpu_temp_c"] or temperature
+                    )
+            except OSError:
+                pass
+        for clock in Path("/sys/class/drm").glob("card*/device/pp_dpm_sclk"):
+            try:
+                current = re.search(r"([0-9]+)\s*[Mm][Hh][Zz].*\*", clock.read_text())
+                if current:
+                    sample["gpu_clock_mhz"] = int(current.group(1))
+                    break
+            except OSError:
+                pass
+        results.append(sample)
+        time.sleep(1)
+    return results
+
+
+def running(appid=""):
+    if appid and not appid.isdecimal():
+        raise ValueError("Expected Steam AppID")
+    found = {}
+    for env in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            data = env.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        for item in data:
+            key, _, value = item.partition(b"=")
+            if (
+                key in (b"SteamAppId", b"SteamGameId", b"STEAM_COMPAT_APP_ID")
+                and value.isdigit()
+                and value != b"0"
+            ):
+                found.setdefault(value.decode(), set()).add(int(env.parent.name))
+    if appid:
+        return {
+            "appid": appid,
+            "pids": sorted(found.get(appid, [])),
+            "state": "running" if appid in found else "not_running",
+        }
+    return {"apps": [{"appid": k, "pids": sorted(v)} for k, v in sorted(found.items())]}
+
+
+def diagnostics(target):
+    result = {"target": target, "status": status(), "findings": []}
+    if target == "system":
+        result["proton"] = proton()
+    elif target == "decky":
+        result["plugins"] = []
+        for package in sorted((HOME / "homebrew/plugins").glob("*/package.json")):
+            try:
+                p = json.loads(package.read_text())
+                result["plugins"].append(
+                    {
+                        "name": p.get("name"),
+                        "version": p.get("version"),
+                        "bundled_renderer": p.get("bundled_renderer", {}).get(
+                            "version"
+                        ),
+                    }
+                )
+            except (OSError, ValueError, AttributeError):
+                continue
+        renderer = HOME / ".local/share/mako-render/active-renderer.json"
+        try:
+            result["mako_renderer"] = json.loads(renderer.read_text()).get("version")
+        except (OSError, ValueError):
+            result["mako_renderer"] = None
+        for plugin in result["plugins"]:
+            expected = plugin.get("bundled_renderer")
+            if expected and result["mako_renderer"] != expected:
+                result["findings"].append(
+                    {
+                        "kind": "renderer_version_mismatch",
+                        "expected": expected,
+                        "installed": result["mako_renderer"],
+                    }
+                )
+    else:
+        if not target.isdecimal():
+            raise ValueError("Expected AppID, system or decky")
+        try:
+            mapping = vdf(STEAM / "config/config.vdf")
+            for key in (
+                "installconfigstore",
+                "software",
+                "valve",
+                "steam",
+                "compattoolmapping",
+            ):
+                mapping = mapping.get(key, {})
+            result["selected_proton"] = mapping.get(target, mapping.get("0", {})).get(
+                "name"
+            )
+        except (OSError, ValueError, AttributeError, StopIteration):
+            result["selected_proton"] = None
+        result.update(
+            game=games(target),
+            running=running(target),
+            proton=proton(),
+            transactions=[i for i in history() if i.get("appid") == target],
+        )
+        try:
+            result["proton_log"] = logs(target, 120)
+        except ValueError:
+            result["proton_log"] = None
+    return result
+
+
 def ensure_closed(appid):
     if not appid:
         return
@@ -419,6 +667,7 @@ def change(
         manifest = json.loads((old / "manifest.json").read_text(encoding="utf-8"))
         if manifest["state"] != "backup":
             raise ValueError("Use rollback for a modification")
+        appid = manifest.get("appid", "")
         pairs = [
             (writable(item["path"]), old / str(i))
             for i, item in enumerate(manifest["files"])
@@ -571,6 +820,12 @@ if __name__ == "__main__":
         fn.__name__: fn
         for fn in (
             status,
+            running,
+            save_scan,
+            save_backup,
+            save_export,
+            telemetry,
+            diagnostics,
             games,
             proton,
             logs,
@@ -588,6 +843,8 @@ if __name__ == "__main__":
     try:
         if action in (
             "stage",
+            "save_backup",
+            "save_export",
             "change",
             "rollback",
             "restore",

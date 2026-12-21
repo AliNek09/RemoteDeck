@@ -11,13 +11,15 @@ from . import bootstrap, plugins, profiles
 from .connect import Device, KEY, discover, fingerprint, locate
 from .ops import pull, smoke, unpack, upload
 from .worker import files
-from .visual import screen, send
+from .visual import screen, act, observe, wait_visual
+from . import features, lifecycle
 
 
 def parser():
     cli = argparse.ArgumentParser(
         prog="deck", description="RemoteDeck • SSH over home Wi-Fi"
     )
+    cli.add_argument("--version", action="version", version="RemoteDeck 0.2.0")
     cli.add_argument("--ip", help="Override Steam discovery")
     cli.add_argument("--profile", default="default", help="Controller profile name")
     cmds = cli.add_subparsers(dest="cmd", required=True)
@@ -30,6 +32,67 @@ def parser():
     click = cmds.add_parser("click", help="Click x y in the focused window")
     click.add_argument("appid")
     click.add_argument("point", nargs=2, type=int)
+    observation = cmds.add_parser("observe")
+    observation.add_argument("--ocr", action="store_true")
+    typed = cmds.add_parser("type")
+    typed.add_argument("appid")
+    typed.add_argument("text")
+    scroll = cmds.add_parser("scroll")
+    scroll.add_argument("appid")
+    scroll.add_argument("direction", choices=["up", "down"])
+    scroll.add_argument("--steps", type=int, choices=range(1, 11), default=1)
+    drag = cmds.add_parser("drag")
+    drag.add_argument("appid")
+    drag.add_argument("points", nargs=4, type=int)
+    key.add_argument("--hold-ms", type=int, default=0)
+    for action in (key, click, typed, scroll, drag):
+        action.add_argument("--from", dest="snapshot")
+        action.add_argument("--observe", action="store_true")
+    wait = cmds.add_parser("wait")
+    condition = wait.add_mutually_exclusive_group(required=True)
+    condition.add_argument("--focus")
+    condition.add_argument("--changed")
+    wait.add_argument(
+        "--timeout", type=int, default=30, choices=range(1, 121), metavar="SECONDS"
+    )
+    cmds.add_parser("running")
+    cmds.add_parser("game-status").add_argument("appid")
+    for cmd in ("launch", "stop"):
+        life = cmds.add_parser(cmd)
+        life.add_argument("appid")
+        life.add_argument(
+            "--timeout", type=int, default=30, choices=range(1, 121), metavar="SECONDS"
+        )
+        if cmd == "stop":
+            life.add_argument("--apply", action="store_true")
+    cmds.add_parser("diagnose").add_argument("target")
+    skill = cmds.add_parser("skills").add_subparsers(dest="action", required=True)
+    skill.add_parser("list")
+    skill.add_parser("install").add_argument(
+        "--agent", choices=["codex", "claude", "qwen"], required=True
+    )
+    save = cmds.add_parser("saves").add_subparsers(dest="action", required=True)
+    for action in ("scan", "backup", "list", "restore"):
+        sub = save.add_parser(action)
+        sub.add_argument("identifier")
+        sub.add_argument("--apply", action="store_true")
+        if action == "backup":
+            sub.add_argument("--to")
+    bench = cmds.add_parser("benchmark").add_subparsers(dest="action", required=True)
+    for action in ("prepare", "record", "collect", "compare", "import"):
+        sub = bench.add_parser(action)
+        sub.add_argument("identifier")
+        if action == "prepare":
+            sub.add_argument("--label", default="baseline")
+            sub.add_argument("--duration", type=int, default=90)
+        if action == "compare":
+            sub.add_argument("other")
+        if action == "import":
+            sub.add_argument("--file", required=True)
+            sub.add_argument("--label", default="imported")
+    mcp = cmds.add_parser("mcp")
+    mcp.add_argument("--allow-actions", action="store_true")
+    mcp.add_argument("--allow-writes", action="store_true")
     for cmd in ("bootstrap", "serve"):
         setup = cmds.add_parser(cmd, help="Prepare a local Deck installer")
         setup.add_argument("--pc", required=True)
@@ -144,6 +207,12 @@ def mod_plan(dev, a):
 
 
 def handle(a):
+    if a.cmd == "skills":
+        return features.skills(a)
+    if a.cmd == "mcp":
+        from .mcp_server import serve
+
+        return serve(a)
     if a.cmd == "profile":
         return profiles.initialize(
             a.name, a.ip, a.lan, getattr(a, "port", 2022), a.action == "import-legacy"
@@ -156,6 +225,18 @@ def handle(a):
         steps = recipe.get("steps")
         allowed = {
             "status",
+            "observe",
+            "wait",
+            "launch",
+            "stop",
+            "running",
+            "game-status",
+            "diagnose",
+            "saves",
+            "benchmark",
+            "type",
+            "scroll",
+            "drag",
             "doctor",
             "games",
             "game",
@@ -218,10 +299,26 @@ def handle(a):
         return {"installer": a.output, "sha256": hashlib.sha256(body).hexdigest()}
     if a.cmd == "screen":
         return screen(d, a.output)
-    if a.cmd == "key":
-        return send(d, a.appid, key=a.key)
-    if a.cmd == "click":
-        return send(d, a.appid, point=a.point)
+    if a.cmd in ("key", "click", "type", "scroll", "drag"):
+        return act(d, a)
+    if a.cmd == "observe":
+        return observe(d, a.ocr)
+    if a.cmd == "wait":
+        return wait_visual(d, a.focus, a.changed, a.timeout)
+    if a.cmd == "running":
+        return d.rpc("running")
+    if a.cmd == "game-status":
+        return lifecycle.game_status(d, a.appid)
+    if a.cmd == "launch":
+        return lifecycle.launch(d, a.appid, a.timeout)
+    if a.cmd == "stop":
+        return lifecycle.stop(d, a.appid, a.apply, a.timeout)
+    if a.cmd == "diagnose":
+        return d.rpc("diagnostics", target=a.target)
+    if a.cmd == "saves":
+        return features.saves(d, settings, a)
+    if a.cmd == "benchmark":
+        return features.benchmark(d, a)
     if a.cmd == "pair":
         return d.pair(a.fingerprint)
     if a.cmd == "doctor":

@@ -6,7 +6,7 @@ import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 FILES = (
     ".gitattributes",
     ".gitignore",
@@ -20,6 +20,19 @@ FILES = (
     "bridge/__init__.py",
     "bridge/bootstrap.py",
     "bridge/cli.py",
+    "bridge/features.py",
+    "bridge/lifecycle.py",
+    "bridge/mcp_server.py",
+    "requirements-mcp.txt",
+    "CHANGELOG.md",
+    "docs/workflows.md",
+    "skills/remotedeck-backup/SKILL.md",
+    "skills/remotedeck-control/SKILL.md",
+    "skills/remotedeck-modding/SKILL.md",
+    "skills/remotedeck-performance/SKILL.md",
+    "skills/remotedeck-setup/SKILL.md",
+    "skills/remotedeck-troubleshooting/SKILL.md",
+
     "bridge/connect.py",
     "bridge/install.sh",
     "bridge/ops.py",
@@ -33,6 +46,7 @@ FILES = (
     "examples/health/main.py",
     "examples/health/plugin.toml",
     "tests/test_bridge.py",
+    "tests/test_features.py",
     "tests/test_release.py",
     "tools/release.py",
 )
