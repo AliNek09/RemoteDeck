@@ -14,6 +14,7 @@ METHODS = {
     name: getattr(worker, name)
     for name in (
         "upload_plan",
+        "overlay_snapshot",
         "download_plan",
         "status",
         "running",

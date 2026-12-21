@@ -3,3 +3,5 @@ deck text eol=lf
 *.sh text eol=lf
 *.py text eol=lf
 *.ps1 text eol=crlf
+web/dist/assets/*.js -diff -text linguist-generated=true
+web/dist/assets/*.css -diff -text linguist-generated=true

@@ -42,6 +42,32 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(features.skills(args)["conflicts"], ["example"])
                 self.assertEqual(target.read_text(), "custom")
 
+    def test_approved_overlay_rejects_changed_destination(self):
+        from unittest.mock import patch
+        from bridge import worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "config.ini"
+            target.write_text("original")
+            with (
+                patch.object(worker, "writable", side_effect=lambda path: Path(path)),
+                patch.object(worker, "ensure_closed"),
+                patch.object(worker, "stage") as stage,
+            ):
+                approved = worker.overlay_snapshot(str(root), ["config.ini"])
+                target.write_text("owner edit")
+                with self.assertRaisesRegex(ValueError, "Destination changed"):
+                    worker.upload_plan(
+                        str(root),
+                        True,
+                        {"config.ini": "new_hash"},
+                        {"config.ini": 5},
+                        approved_before=approved,
+                    )
+                stage.assert_not_called()
+                self.assertEqual(target.read_text(), "owner edit")
+
     def test_runtime_package_starts(self):
         if sys.platform == "win32":
             self.skipTest("Remote runtime targets Linux")
@@ -61,7 +87,7 @@ class RuntimeTests(unittest.TestCase):
             )
             result, body = receive(io.BytesIO(response.stdout))
             self.assertTrue(result["ok"])
-            self.assertEqual(result["result"]["version"], "0.2.5")
+            self.assertEqual(result["result"]["version"], "0.3.0")
             self.assertEqual(body, b"")
 
 

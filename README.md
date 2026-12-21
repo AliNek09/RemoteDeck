@@ -25,6 +25,13 @@ computer and point it to [AGENTS.md](AGENTS.md). Give it a task like this:
 > prefix, then preview the mod ZIP in Downloads. Show me the overlay paths
 > and stop before applying it.
 
+## Browser interface (0.3.0)
+
+Open a local agent workspace with `./deck ui` or `.\deck.ps1 ui` after
+installing the optional controller UI dependencies. Select your paired Deck
+and agent, review tool calls and approve changes directly in the browser.
+See [browser setup and AG-UI integration](docs/ui.md).
+
 ## Get connected
 
 | Controller | Launcher | Requirements |

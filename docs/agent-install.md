@@ -78,3 +78,13 @@ verified. Continue with the requested task using that profile.
 ## Runtime upgrades
 
 RemoteDeck deploys its versioned user runtime on the first operation after pairing. Existing keys and profiles remain valid. Run `doctor` to verify the active runtime and connection.
+
+
+## Optional browser workspace
+
+On a controller with a paired profile, install `requirements-ui.txt` and
+start `deck ui` using the platform launcher. The browser workspace can also
+generate an installer and verify the owner's fingerprint during first-time
+setup. Keep the startup URL and its bearer token private. Select the installed
+agent and test a read-only status request before authorizing modifications.
+See [browser setup](ui.md).

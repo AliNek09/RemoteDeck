@@ -10,6 +10,7 @@ from .connect import Device, KEY, discover
 class RemoteDeck:
     def __init__(self, profile=None, ip=None):
         profile = profile or os.environ.get("DECK_BRIDGE_PROFILE", "default")
+        self.profile = profile
         ip = ip or os.environ.get("DECK_BRIDGE_IP")
         state, self.settings = profiles.profile(profile)
         self.device = Device(
@@ -83,7 +84,17 @@ class RemoteDeck:
                 self.device, SimpleNamespace(action=action, identifier=identifier)
             )
 
-    def mods(self, appid, path, source, version, build, apply=False):
+    def mods(
+        self,
+        appid,
+        path,
+        source,
+        version,
+        build,
+        apply=False,
+        review=False,
+        approved=None,
+    ):
         from .ops import mod_plan
 
         with self.lock:
@@ -96,5 +107,7 @@ class RemoteDeck:
                     version=version,
                     build=build,
                     apply=apply,
+                    review=review,
+                    approved=approved,
                 ),
             )

@@ -9,13 +9,15 @@ import uuid
 from .worker import digest, files, unpack as unpack
 
 
-def upload(dev, local, remote, **info):
+def upload(dev, local, remote, *, approved=None, **info):
     source = Path(local).expanduser().absolute()
     items = {
         item.relative_to(source).as_posix() if source.is_dir() else item.name: item
         for item in files(str(source))
     }
     hashes = {name: digest(path) for name, path in items.items()}
+    if approved is not None and hashes != approved["source_hashes"]:
+        raise ValueError("Source changed after approval")
     plan = dev.rpc(
         "upload_plan",
         path=remote,
@@ -23,6 +25,11 @@ def upload(dev, local, remote, **info):
         expected=hashes,
         sizes={name: path.stat().st_size for name, path in items.items()},
         appid=info.get("appid", ""),
+        **(
+            {"approved_before": approved["destination_hashes"]}
+            if approved is not None
+            else {}
+        ),
     )
     if plan.get("state") == "unchanged":
         return plan
@@ -139,15 +146,24 @@ def mod_plan(dev, a):
         if not path.is_dir():
             unpack(path, Path(tmp))
             path = Path(tmp)
-        names = [str(f.relative_to(path)) for f in files(str(path))]
+        sources = files(str(path))
+        names = [f.relative_to(path).as_posix() for f in sources]
         if not a.apply:
-            return dict(
+            result = dict(
                 game=game,
                 source=a.source,
                 version=a.version,
                 overlay=names,
                 applied=False,
             )
+            if getattr(a, "review", False):
+                result["source_hashes"] = {
+                    item.relative_to(path).as_posix(): digest(item) for item in sources
+                }
+                result["destination_hashes"] = dev.rpc(
+                    "overlay_snapshot", path=game["folder"], names=names
+                )
+            return result
         return upload(
             dev,
             path,
@@ -156,4 +172,5 @@ def mod_plan(dev, a):
             source=a.source,
             version=a.version,
             build=a.build,
+            approved=getattr(a, "approved", None),
         )

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Optional local browser interface, AG-UI 1.0 gateway and native agent adapters.
+- Session-scoped MCP tool access, approval interrupts and local conversation history.
+- A2UI summaries, screenshot display, profile pairing and reviewed extension operations.
+- Bundled React application, English and Russian language selection, provider model and reasoning options, and controller launch scripts.
+
+
 ## 0.2.5
 
 - Versioned, content-addressed SSH runtime with binary screen responses and

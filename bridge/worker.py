@@ -395,7 +395,18 @@ def download_plan(path=None, save_id=None):
         raise
 
 
-def upload_plan(path, folder, expected, sizes, appid=""):
+def overlay_snapshot(path, names):
+    root = writable(path)
+    result = {}
+    for name in names:
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            raise ValueError("Invalid transfer path")
+        result[name] = checksum(writable(root / relative))
+    return result
+
+
+def upload_plan(path, folder, expected, sizes, appid="", approved_before=None):
     ensure_closed(appid)
     root = writable(path)
     if folder and not root.is_dir():
@@ -403,12 +414,16 @@ def upload_plan(path, folder, expected, sizes, appid=""):
     changed = {}
     before = {}
     required = 0
+    if approved_before is not None and set(approved_before) != set(expected):
+        raise ValueError("Overlay differs from approved preview")
     for name, value in expected.items():
         relative = PurePosixPath(name)
         if relative.is_absolute() or ".." in relative.parts or not relative.parts:
             raise ValueError("Invalid transfer path")
         target = writable(root / relative if folder else root)
         current = checksum(target)
+        if approved_before is not None and current != approved_before[name]:
+            raise ValueError("Destination changed after approval")
         if current != value:
             before[name] = current
             changed[name] = value

@@ -90,6 +90,9 @@ def parser():
         if action == "import":
             sub.add_argument("--file", required=True)
             sub.add_argument("--label", default="imported")
+    ui = cmds.add_parser("ui", help="Open the local browser interface")
+    ui.add_argument("--port", type=int, default=0)
+    ui.add_argument("--no-browser", action="store_true")
     mcp = cmds.add_parser("mcp")
     mcp.add_argument("--allow-actions", action="store_true")
     mcp.add_argument("--allow-writes", action="store_true")
@@ -175,6 +178,10 @@ def parser():
 def handle(a):
     if a.cmd == "skills":
         return features.skills(a)
+    if a.cmd == "ui":
+        from .ui_server import serve
+
+        return serve(a)
     if a.cmd == "mcp":
         from .mcp_server import serve
 

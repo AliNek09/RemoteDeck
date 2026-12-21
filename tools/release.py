@@ -25,6 +25,26 @@ FILES = (
     "bridge/lifecycle.py",
     "bridge/mcp_server.py",
     "requirements-mcp.txt",
+    "requirements-ui.txt",
+    "bridge/ui_server.py",
+    "bridge/ui_agents.py",
+    "bridge/ui_proxy.py",
+    "bridge/ui_tools.py",
+    "docs/ui.md",
+    "start-remotedeck.cmd",
+    "start-remotedeck.sh",
+    "web/package.json",
+    "web/package-lock.json",
+    "web/index.html",
+    "web/src/main.tsx",
+    "web/src/Surface.tsx",
+    "web/src/i18n.ts",
+    "web/src/style.css",
+    "web/dist/index.html",
+    "tests/test_ui.py",
+    "tests/ui_fixture.py",
+    "web/playwright.config.ts",
+    "web/tests/ui.spec.ts",
     "requirements-visual.txt",
     "CHANGELOG.md",
     "docs/workflows.md",
@@ -70,19 +90,27 @@ def main():
     temp = output.with_suffix(".tmp")
     try:
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for name in sorted(FILES):
+            assets = tuple(
+                str(path.relative_to(ROOT)).replace("\\", "/")
+                for path in (ROOT / "web/dist/assets").iterdir()
+                if path.is_file() and path.suffix in (".js", ".css")
+            )
+            if not assets:
+                raise ValueError("Build the web frontend before packaging")
+            for name in sorted((*FILES, *assets)):
                 source = ROOT / name
                 if source.is_symlink() or not source.resolve().is_relative_to(ROOT):
                     raise ValueError(f"Invalid release file: {name}")
                 data = source.read_bytes()
-                if source.suffix != ".png":
+                if source.suffix != ".png" and not name.startswith("web/dist/assets/"):
                     data = data.replace(b"\r\n", b"\n")
                 if (b"PRIVATE KEY" + b"-----") in data:
                     raise ValueError(f"Private key marker in release file: {name}")
                 entry = zipfile.ZipInfo(f"{package}/{name}")
                 entry.create_system = 3
                 entry.external_attr = (
-                    stat.S_IFREG | (0o755 if name == "deck" else 0o644)
+                    stat.S_IFREG
+                    | (0o755 if name in ("deck", "start-remotedeck.sh") else 0o644)
                 ) << 16
                 archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
         temp.replace(output)
