@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import hmac
-import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +12,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from .profiles import ROOT, LEGACY as LOCAL, address, network
+from .profiles import ROOT as ROOT, LEGACY as LOCAL, address, network
 
 KEY = Path.home() / ".ssh/codex_steamdeck_ed25519"
 PORT = 2022
@@ -221,17 +220,26 @@ class Device:
             raise SystemExit(result.returncode)
         return result.stdout
 
-    def rpc(self, action, **kwargs):
-        args = base64.b64encode(json.dumps(kwargs).encode()).decode()
-        program = (ROOT / "bridge/worker.py").read_bytes()
-        raw = self.run(
-            ["python3", "-", action],
-            b'payload = "' + args.encode() + b'"\n' + program,
-            True,
-        )
-        result = json.loads(raw)
-        self.remember()
+    def exchange(self, method, **kwargs):
+        from .session import Session
+
+        if not hasattr(self, "_session"):
+            self._session = Session(self)
+        result = self._session.call(method, kwargs)
+        if (
+            not (self.state / "address").exists()
+            or (self.state / "address").read_text().strip() != self.ip
+        ):
+            self.remember()
         return result
+
+    def rpc(self, action, **kwargs):
+        result, _ = self.exchange(action, **kwargs)
+        return result
+
+    def close(self):
+        if hasattr(self, "_session"):
+            self._session.close()
 
     def transfer(self, local, remote, pull=False):
         """Copy a single bundle over SFTP using simple local and remote names."""
@@ -243,3 +251,32 @@ class Device:
             cwd=path.parent,
             check=True,
         )
+
+    def transfer_batch(self, items, *, pull=False):
+        """Transfer regular files through one SFTP subprocess."""
+
+        def quote(path):
+            value = str(path)
+            if any(ord(c) < 32 for c in value):
+                raise ValueError("Control character in transfer path")
+            return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+        lines = []
+        for local, remote in items:
+            local = Path(local).absolute().as_posix()
+            source, target = (remote, local) if pull else (local, remote)
+            lines.append(
+                ("get " if pull else "put ") + quote(source) + " " + quote(target)
+            )
+        subprocess.run(
+            ["sftp", *self.options(), "-b", "-", self.host],
+            input=("\n".join(lines) + "\n").encode(),
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+
+    def upload_batch(self, items):
+        self.transfer_batch(items)
+
+    def download_batch(self, items):
+        self.transfer_batch(items, pull=True)

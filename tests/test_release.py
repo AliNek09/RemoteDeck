@@ -22,6 +22,16 @@ class LocalDeck:
             result["path"] = Path(result["path"]).as_posix()
         return result
 
+    def upload_batch(self, items):
+        import shutil
+
+        for local, remote in items:
+            shutil.copyfile(local, remote)
+
+    def download_batch(self, items):
+        for local, remote in items:
+            shutil.copyfile(remote, local)
+
     def transfer(self, local, remote, pull=False):
         source, target = (remote, local) if pull else (local, remote)
         shutil.copyfile(source, target)

@@ -74,3 +74,7 @@ verified. Continue with the requested task using that profile.
 - **Installer reports an existing service** — check the matching controller
   profile first. Use the [recovery guide](configuration.md#stop-and-remove-access)
   if the owner wants to replace the installation.
+
+## Runtime upgrades
+
+RemoteDeck deploys its versioned user runtime on the first operation after pairing. Existing keys and profiles remain valid. Run `doctor` to verify the active runtime and connection.

@@ -1,50 +1,53 @@
 """Verified transfers and an isolated integration check."""
 
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import subprocess
 import sys
 import tempfile
 import uuid
-import zipfile
 
-from .worker import digest, files, unpack
+from .worker import digest, files, unpack as unpack
 
 
 def upload(dev, local, remote, **info):
     source = Path(local).expanduser().absolute()
-    expected = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        bundle = Path(tmp) / "bundle.zip"
-        with zipfile.ZipFile(bundle, "x") as archive:
-            for item in files(str(source)):
-                name = (
-                    item.relative_to(source).as_posix()
-                    if source.is_dir()
-                    else item.name
-                )
-                expected[name] = digest(item)
-                archive.write(item, name)
-        stage = dev.rpc("stage")
-        print("Transaction:", stage["tx"], file=sys.stderr, flush=True)
-        try:
-            dev.transfer(
-                bundle, str(PurePosixPath(stage["path"]).parent / "upload.zip")
-            )
-            dev.rpc("bundle_in", tx=stage["tx"])
-        except (SystemExit, OSError, subprocess.SubprocessError):
-            try:
-                dev.rpc("discard", tx=stage["tx"])
-            except (SystemExit, OSError, subprocess.SubprocessError):
-                pass
-            raise
-    return dev.rpc(
-        "change",
+    items = {
+        item.relative_to(source).as_posix() if source.is_dir() else item.name: item
+        for item in files(str(source))
+    }
+    hashes = {name: digest(path) for name, path in items.items()}
+    plan = dev.rpc(
+        "upload_plan",
         path=remote,
-        tx=stage["tx"],
         folder=source.is_dir(),
-        expected=expected,
-        **info,
+        expected=hashes,
+        sizes={name: path.stat().st_size for name, path in items.items()},
+        appid=info.get("appid", ""),
     )
+    if plan.get("state") == "unchanged":
+        return plan
+    print("Transaction:", plan["tx"], file=sys.stderr, flush=True)
+    try:
+        dev.upload_batch(
+            [
+                (items[name], str(PurePosixPath(plan["path"]) / name))
+                for name in plan["changed"]
+            ]
+        )
+        return dev.rpc(
+            "change",
+            path=remote,
+            tx=plan["tx"],
+            folder=source.is_dir(),
+            expected=plan["changed"],
+            **info,
+        )
+    except (SystemExit, OSError, ValueError, subprocess.SubprocessError):
+        try:
+            dev.rpc("discard", tx=plan["tx"])
+        except (SystemExit, OSError, ValueError, subprocess.SubprocessError):
+            pass
+        raise
 
 
 def pull(dev, remote, local, *, save_id=None):
@@ -53,28 +56,42 @@ def pull(dev, remote, local, *, save_id=None):
         raise ValueError("Choose a new local destination")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
-        bundle = Path(tmp) / "bundle.zip"
         content = Path(tmp) / "content"
         content.mkdir()
-        snapshot = (
-            dev.rpc("save_export", tx=save_id)
-            if save_id
-            else dev.rpc("bundle_out", path=remote)
-        )
+        snapshot = dev.rpc("download_plan", path=remote, save_id=save_id)
         try:
-            dev.transfer(bundle, snapshot["path"], pull=True)
+            items = []
+            seen = set()
+            for name, entry in snapshot["entries"].items():
+                relative = PurePosixPath(name)
+                if (
+                    relative.is_absolute()
+                    or ".." in relative.parts
+                    or not relative.parts
+                    or PureWindowsPath(name).drive
+                    or any(c in name for c in '\\:*?"<>|')
+                    or relative.as_posix().casefold() in seen
+                ):
+                    raise ValueError("Invalid download name")
+                seen.add(relative.as_posix().casefold())
+                target = content.joinpath(*relative.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                items.append((target, entry["path"]))
+            dev.download_batch(items)
+            got = {
+                item.relative_to(content).as_posix(): digest(item)
+                for item in files(str(content))
+            }
+            if got != {
+                name: entry["hash"] for name, entry in snapshot["entries"].items()
+            }:
+                raise ValueError("Download checksum mismatch")
         finally:
-            try:
-                dev.rpc("discard", tx=snapshot["tx"])
-            except (SystemExit, OSError, subprocess.SubprocessError):
-                print(f"Could not clean up download {snapshot['tx']}", file=sys.stderr)
-        unpack(bundle, content)
-        got = {
-            item.relative_to(content).as_posix(): digest(item)
-            for item in files(str(content))
-        }
-        if got != snapshot["hashes"]:
-            raise ValueError("Download checksum mismatch")
+            if snapshot["tx"]:
+                try:
+                    dev.rpc("discard", tx=snapshot["tx"])
+                except (SystemExit, OSError, ValueError, subprocess.SubprocessError):
+                    print("Download staging cleanup deferred", file=sys.stderr)
         if destination.exists() or destination.is_symlink():
             raise ValueError("Destination changed")
         source = content if snapshot["folder"] else content / next(iter(got))
@@ -104,3 +121,39 @@ def smoke(dev):
         dev.rpc("rollback", tx=first["tx"])
         dev.run(["rmdir", remote])
     return dict(test=test_id, transfer="ok", edit="ok", rollback="ok", cleanup="ok")
+
+
+def mod_plan(dev, a):
+    matches = [
+        i
+        for i in dev.rpc("games", query=a.appid)["apps"]
+        if i["appid"] == a.appid and i["installed"]
+    ]
+    if len(matches) != 1 or matches[0]["build"] != a.build:
+        raise ValueError(
+            "Game absent, ambiguous or wrong build. Check ./deck game APPID"
+        )
+    game = matches[0]
+    path = Path(a.local).expanduser().absolute()
+    with tempfile.TemporaryDirectory() as tmp:
+        if not path.is_dir():
+            unpack(path, Path(tmp))
+            path = Path(tmp)
+        names = [str(f.relative_to(path)) for f in files(str(path))]
+        if not a.apply:
+            return dict(
+                game=game,
+                source=a.source,
+                version=a.version,
+                overlay=names,
+                applied=False,
+            )
+        return upload(
+            dev,
+            path,
+            game["folder"],
+            appid=a.appid,
+            source=a.source,
+            version=a.version,
+            build=a.build,
+        )

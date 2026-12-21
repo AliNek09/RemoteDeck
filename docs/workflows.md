@@ -57,3 +57,18 @@ in its manifest.
 Import an existing per-frame benchmark CSV with
 `benchmark import APPID --file LOCAL_CSV --label NAME`. MangoHud logs and
 Cyberpunk's frame-time export are supported; imported runs identify their source.
+
+## Runtime update in 0.2.5
+
+Existing pairings work with the new runtime. On first connection the
+controller deploys the content-addressed archive in the Deck user's home.
+The runtime exits on idle or disconnect. For image comparison install
+`python -m pip install -r requirements-visual.txt` on the controller.
+Use `type APPID TEXT --mode keys` for intentional keyboard-event input when
+the optional clipboard provider is unavailable.
+
+The benchmark preparation fragment now includes a unique MangoHud control
+socket. Keep the existing launch options, apply the fragment through the Steam
+UI, restart the game and use the record command once the test scene is ready.
+`benchmark cancel RUN_ID` can request recording cancellation from another
+controller invocation. Use collect to retrieve available logs after cancellation.

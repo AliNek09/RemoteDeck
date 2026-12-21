@@ -103,6 +103,10 @@ def manage(args, profile, ip=None):
             raise ValueError("Unknown plugin command")
         env = os.environ.copy()
         env.update(DECK_BRIDGE_PROFILE=profile, DECK_BRIDGE_CLI=str(ROOT / "deck"))
+        env["DECK_BRIDGE_API_VERSION"] = "1"
+        env["PYTHONPATH"] = str(ROOT) + (
+            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+        )
         env.pop("DECK_BRIDGE_IP", None)
         if ip:
             env["DECK_BRIDGE_IP"] = ip

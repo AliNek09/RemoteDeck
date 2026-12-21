@@ -1,12 +1,13 @@
 """Build a source-only release from an explicit inventory."""
 
 import hashlib
+import runpy
 from pathlib import Path
 import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.0"
+VERSION = runpy.run_path(str(ROOT / "bridge/__init__.py"))["__version__"]
 FILES = (
     ".gitattributes",
     ".gitignore",
@@ -24,16 +25,24 @@ FILES = (
     "bridge/lifecycle.py",
     "bridge/mcp_server.py",
     "requirements-mcp.txt",
+    "requirements-visual.txt",
     "CHANGELOG.md",
     "docs/workflows.md",
+    "docs/architecture.md",
     "skills/remotedeck-backup/SKILL.md",
     "skills/remotedeck-control/SKILL.md",
     "skills/remotedeck-modding/SKILL.md",
     "skills/remotedeck-performance/SKILL.md",
     "skills/remotedeck-setup/SKILL.md",
     "skills/remotedeck-troubleshooting/SKILL.md",
-
     "bridge/connect.py",
+    "bridge/client.py",
+    "bridge/session.py",
+    "bridge/protocol.py",
+    "bridge/runtime.py",
+    "bridge/metrics.py",
+    "bridge/benchmark_runtime.py",
+    "bridge/display.py",
     "bridge/install.sh",
     "bridge/ops.py",
     "bridge/plugins.py",
@@ -47,6 +56,7 @@ FILES = (
     "examples/health/plugin.toml",
     "tests/test_bridge.py",
     "tests/test_features.py",
+    "tests/test_runtime.py",
     "tests/test_release.py",
     "tools/release.py",
 )

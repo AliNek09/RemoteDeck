@@ -3,14 +3,12 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import tempfile
 import subprocess
 from zipfile import BadZipFile
 
-from . import bootstrap, plugins, profiles
+from . import bootstrap, plugins, profiles, __version__
 from .connect import Device, KEY, discover, fingerprint, locate
-from .ops import pull, smoke, unpack, upload
-from .worker import files
+from .ops import pull, smoke, upload, mod_plan
 from .visual import screen, act, observe, wait_visual
 from . import features, lifecycle
 
@@ -19,7 +17,7 @@ def parser():
     cli = argparse.ArgumentParser(
         prog="deck", description="RemoteDeck • SSH over home Wi-Fi"
     )
-    cli.add_argument("--version", action="version", version="RemoteDeck 0.2.0")
+    cli.add_argument("--version", action="version", version=f"RemoteDeck {__version__}")
     cli.add_argument("--ip", help="Override Steam discovery")
     cli.add_argument("--profile", default="default", help="Controller profile name")
     cmds = cli.add_subparsers(dest="cmd", required=True)
@@ -37,6 +35,7 @@ def parser():
     typed = cmds.add_parser("type")
     typed.add_argument("appid")
     typed.add_argument("text")
+    typed.add_argument("--mode", choices=["paste", "keys"], default="paste")
     scroll = cmds.add_parser("scroll")
     scroll.add_argument("appid")
     scroll.add_argument("direction", choices=["up", "down"])
@@ -52,6 +51,7 @@ def parser():
     condition = wait.add_mutually_exclusive_group(required=True)
     condition.add_argument("--focus")
     condition.add_argument("--changed")
+    wait.add_argument("--region", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
     wait.add_argument(
         "--timeout", type=int, default=30, choices=range(1, 121), metavar="SECONDS"
     )
@@ -79,7 +79,7 @@ def parser():
         if action == "backup":
             sub.add_argument("--to")
     bench = cmds.add_parser("benchmark").add_subparsers(dest="action", required=True)
-    for action in ("prepare", "record", "collect", "compare", "import"):
+    for action in ("prepare", "record", "collect", "compare", "import", "cancel"):
         sub = bench.add_parser(action)
         sub.add_argument("identifier")
         if action == "prepare":
@@ -106,7 +106,9 @@ def parser():
         create.add_argument("--lan", required=True)
         if action == "init":
             create.add_argument("--port", type=int, default=2022)
-    plugin = cmds.add_parser("plugin").add_subparsers(dest="action", required=True)
+    plugin = cmds.add_parser("plugin", aliases=["extension"]).add_subparsers(
+        dest="action", required=True
+    )
     plugin.add_parser("install").add_argument("path")
     plugin.add_parser("list")
     for action in ("enable", "disable", "remove", "run"):
@@ -170,42 +172,6 @@ def parser():
     return cli
 
 
-def mod_plan(dev, a):
-    matches = [
-        i
-        for i in dev.rpc("games", query=a.appid)["apps"]
-        if i["appid"] == a.appid and i["installed"]
-    ]
-    if len(matches) != 1 or matches[0]["build"] != a.build:
-        raise ValueError(
-            "Game absent, ambiguous or wrong build. Check ./deck game APPID"
-        )
-    game = matches[0]
-    path = Path(a.local).expanduser().absolute()
-    with tempfile.TemporaryDirectory() as tmp:
-        if not path.is_dir():
-            unpack(path, Path(tmp))
-            path = Path(tmp)
-        names = [str(f.relative_to(path)) for f in files(str(path))]
-        if not a.apply:
-            return dict(
-                game=game,
-                source=a.source,
-                version=a.version,
-                overlay=names,
-                applied=False,
-            )
-        return upload(
-            dev,
-            path,
-            game["folder"],
-            appid=a.appid,
-            source=a.source,
-            version=a.version,
-            build=a.build,
-        )
-
-
 def handle(a):
     if a.cmd == "skills":
         return features.skills(a)
@@ -217,7 +183,7 @@ def handle(a):
         return profiles.initialize(
             a.name, a.ip, a.lan, getattr(a, "port", 2022), a.action == "import-legacy"
         )
-    if a.cmd == "plugin":
+    if a.cmd in ("plugin", "extension"):
         return plugins.manage(a, a.profile, a.ip)
     state, settings = profiles.profile(a.profile)
     if a.cmd == "recipe":
@@ -284,6 +250,13 @@ def handle(a):
         return locate(state, settings, identity, a.subnet)
     ip = discover(a.ip, state, settings)
     d = Device(ip, key=identity, state=state, port=settings.get("port", 2022))
+    try:
+        return handle_device(a, d, settings, state, ip, identity)
+    finally:
+        d.close()
+
+
+def handle_device(a, d, settings, state, ip, identity):
     if a.cmd in ("bootstrap", "serve"):
         pc = profiles.address(a.pc, profiles.network(settings["lan"]))
         body = bootstrap.render(
@@ -304,7 +277,7 @@ def handle(a):
     if a.cmd == "observe":
         return observe(d, a.ocr)
     if a.cmd == "wait":
-        return wait_visual(d, a.focus, a.changed, a.timeout)
+        return wait_visual(d, a.focus, a.changed, a.timeout, a.region)
     if a.cmd == "running":
         return d.rpc("running")
     if a.cmd == "game-status":
@@ -322,24 +295,11 @@ def handle(a):
     if a.cmd == "pair":
         return d.pair(a.fingerprint)
     if a.cmd == "doctor":
-        status = d.rpc("status")
-        enabled = (
-            d.run(["systemctl", "--user", "is-enabled", "codex-deck"], capture=True)
-            .decode()
-            .strip()
-        )
-        active = (
-            d.run(["systemctl", "--user", "is-active", "codex-deck"], capture=True)
-            .decode()
-            .strip()
-        )
         return dict(
             ip=ip,
             port=d.port,
-            service=active,
-            autostart=enabled,
             fingerprint=fingerprint(d.pin.read_text().split()[2]),
-            status=status,
+            **d.rpc("doctor"),
         )
     if a.cmd in ("status", "games", "proton", "history"):
         return d.rpc(a.cmd)

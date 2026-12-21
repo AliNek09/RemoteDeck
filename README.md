@@ -71,7 +71,7 @@ You can also use `./deck serve --pc PC_IP` for a five-minute,
 one-use download. Run the printed command in Konsole and check the SHA-256
 before running the installer. With default WSL 2 NAT, use manual transfer.
 
-## RemoteDeck 0.2.0
+## RemoteDeck 0.2.5
 
 Use `deck observe` before interacting with a focused game, then pass its
 snapshot ID to `deck click APPID X Y --from ID --observe`. Launch and inspect
@@ -81,6 +81,12 @@ troubleshooting, try `deck diagnose APPID` or `deck diagnose decky`.
 Install agent skills with `deck skills install --agent codex` (also
 `claude` and `qwen`). Optional MCP, performance measurement and save
 workflows are documented in [the agent workflows guide](docs/workflows.md).
+
+## Runtime architecture
+
+Version 0.2.5 uses an on-demand, versioned Python runtime over the existing SSH
+connection, a shared controller API, binary screen responses and batch SFTP.
+See [architecture](docs/architecture.md) for extension and deployment details.
 
 ## Daily workflows
 

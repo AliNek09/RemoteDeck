@@ -2,6 +2,7 @@
 
 import csv
 import html
+import hashlib
 import json
 import re
 import shutil
@@ -24,12 +25,24 @@ def skills(a):
     for name in names:
         source = root / name / "SKILL.md"
         dest = target / name / "SKILL.md"
-        if dest.exists():
-            if dest.read_bytes() != source.read_bytes():
-                conflicts.append(name)
+        marker = dest.parent / ".remotedeck-skill-sha256"
+        if dest.is_symlink() or dest.parent.is_symlink() or marker.is_symlink():
+            conflicts.append(name)
+            continue
+        current = (
+            hashlib.sha256(dest.read_bytes()).hexdigest() if dest.is_file() else None
+        )
+        incoming = hashlib.sha256(source.read_bytes()).hexdigest()
+        if (
+            dest.exists()
+            and current != incoming
+            and (not marker.exists() or marker.read_text().strip() != current)
+        ):
+            conflicts.append(name)
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
+        marker.write_text(incoming + "\n")
     return {"skills": names, "conflicts": conflicts, "directory": str(target)}
 
 
@@ -113,7 +126,7 @@ def benchmark(dev, a):
             "duration": a.duration,
             "build": game.get("build"),
             "remote": remote,
-            "launch_fragment": f"MANGOHUD=1 MANGOHUD_CONFIG=read_cfg,output_folder={remote},log_duration={a.duration},log_interval=0,toggle_logging=Shift_L+F2",
+            "launch_fragment": f"MANGOHUD=1 MANGOHUD_CONFIG=read_cfg,output_folder={remote},log_duration={a.duration},log_interval=0,permit_upload=0,upload_logs=0,control=remotedeck-{ident}-%p",
         }
         (root / "run.json").write_text(json.dumps(result), encoding="utf-8")
         return result
@@ -125,27 +138,42 @@ def benchmark(dev, a):
         ]
         if results[0]["appid"] != results[1]["appid"]:
             raise ValueError("Compare runs of the same game")
+        for result in results:
+            result["comparison_warnings"] = []
+        for field in ("build", "source"):
+            if results[0].get(field) != results[1].get(field):
+                for result in results:
+                    result["comparison_warnings"].append(f"Different {field}")
+
         return results
     config = json.loads((root / "run.json").read_text())
+    if a.action == "cancel":
+        return dev.rpc("benchmark_cancel", run_id=a.identifier)
     if a.action == "record":
-        from .visual import send
-
         if dev.rpc("running", appid=config["appid"])["state"] != "running":
             raise ValueError("Launch the prepared game first")
         if (root / "telemetry.json").exists():
             raise ValueError("Run already recorded; prepare a new run")
-        send(dev, config["appid"], key="Shift_L+F2")
-        data = dev.rpc("telemetry", seconds=config["duration"])
+        data = dev.rpc(
+            "benchmark_record",
+            appid=config["appid"],
+            run_id=a.identifier,
+            seconds=config["duration"],
+        )
         (root / "telemetry.json").write_text(json.dumps(data), encoding="utf-8")
         return {"id": a.identifier, "samples": len(data)}
     folder = root / "logs"
     if not folder.exists():
         try:
             pull(dev, config["remote"], folder)
-        except (ValueError, SystemExit):
-            folder.mkdir(exist_ok=True)
+        except (ValueError, SystemExit) as error:
+            raise ValueError(
+                "Benchmark logs not collected; retry after checking the recorder"
+            ) from error
     frames = []
     for path in folder.glob("*.csv"):
+        if path.name.endswith("_summary.csv"):
+            continue
         with path.open(encoding="utf-8", errors="replace") as file:
             lines = file.readlines()
         for i, line in enumerate(lines):
@@ -171,6 +199,11 @@ def benchmark(dev, a):
     telemetry = (
         json.loads((root / "telemetry.json").read_text())
         if (root / "telemetry.json").exists()
+        else [
+            json.loads(line)
+            for line in (folder / "samples.jsonl").read_text().splitlines()
+        ]
+        if (folder / "samples.jsonl").is_file()
         else []
     )
     watts = [s["battery_watts"] for s in telemetry if s["battery_watts"] is not None]

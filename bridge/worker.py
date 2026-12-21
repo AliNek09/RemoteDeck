@@ -1,16 +1,15 @@
 """Sent over authenticated SSH on demand. No packages installed on Deck."""
 
-import base64
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from .metrics import telemetry as telemetry
 import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import uuid
 import zipfile
@@ -303,7 +302,11 @@ def bundle_out(path):
 
 def discard(tx):
     root = opdir(tx)
-    if not (root / "manifest.json").exists():
+    manifest = root / "manifest.json"
+    if (
+        not manifest.exists()
+        or json.loads(manifest.read_text()).get("state") == "staging"
+    ):
         shutil.rmtree(root)
     return {"discarded": not root.exists()}
 
@@ -346,6 +349,96 @@ def stage():
     inbox = opdir(tx) / "in"
     inbox.mkdir(parents=True, mode=0o700)
     return dict(tx=tx, path=str(inbox))
+
+
+def download_plan(path=None, save_id=None):
+    if save_id:
+        source = opdir(save_id)
+        manifest = json.loads((source / "manifest.json").read_text())
+        if manifest["source"] != "saves" or manifest["state"] != "backup":
+            raise ValueError("Expected completed save backup")
+        entries = {
+            "manifest.json": {
+                "path": str(source / "manifest.json"),
+                "hash": digest(source / "manifest.json"),
+            }
+        }
+        for index, item in enumerate(manifest["files"]):
+            original = source / str(index)
+            if digest(original) != item["before"]:
+                raise ValueError("Backup checksum mismatch")
+            entries[f"files/{index}"] = {"path": str(original), "hash": item["before"]}
+        return {"folder": True, "entries": entries, "tx": None}
+    original = checked(path)
+    batch = files(path)
+    stage_id = stage()["tx"]
+    root = opdir(stage_id)
+    try:
+        entries = {}
+        if shutil.disk_usage(root).free < sum(item.stat().st_size for item in batch):
+            raise ValueError("Insufficient download staging space")
+        for index, item in enumerate(batch):
+            name = (
+                item.relative_to(original).as_posix()
+                if original.is_dir()
+                else item.name
+            )
+            destination = root / "in" / str(index)
+            before = digest(item)
+            shutil.copyfile(item, destination)
+            if digest(destination) != before:
+                raise ValueError("Source changed during download")
+            entries[name] = {"path": str(destination), "hash": before}
+        return {"folder": original.is_dir(), "entries": entries, "tx": stage_id}
+    except BaseException:
+        shutil.rmtree(root)
+        raise
+
+
+def upload_plan(path, folder, expected, sizes, appid=""):
+    ensure_closed(appid)
+    root = writable(path)
+    if folder and not root.is_dir():
+        raise ValueError("Destination directory does not exist")
+    changed = {}
+    before = {}
+    required = 0
+    for name, value in expected.items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            raise ValueError("Invalid transfer path")
+        target = writable(root / relative if folder else root)
+        current = checksum(target)
+        if current != value:
+            before[name] = current
+            changed[name] = value
+            required += sizes[name] * 2 + (
+                target.stat().st_size if target.exists() else 0
+            )
+    if not changed:
+        return {"state": "unchanged", "changed": {}}
+    if shutil.disk_usage(HOME).free < required:
+        raise ValueError("Insufficient staging space")
+    result = stage()
+    inbox = Path(result["path"])
+    for name in changed:
+        (inbox / name).parent.mkdir(parents=True, exist_ok=True)
+    journal(
+        opdir(result["tx"]),
+        {
+            "tx": result["tx"],
+            "state": "staging",
+            "source": "upload",
+            "appid": appid,
+            "files": [],
+        },
+    )
+    (opdir(result["tx"]) / "upload-plan.json").write_text(
+        json.dumps(
+            {"path": str(root), "folder": folder, "before": before, "expected": changed}
+        )
+    )
+    return {**result, "changed": changed}
 
 
 def save_scan(appid, paths):
@@ -422,6 +515,8 @@ def save_backup(appid, paths):
             )
         )
     ensure_closed(appid)
+    if any(checksum(Path(item["path"])) != item["before"] for item in result["files"]):
+        raise ValueError("Save files changed during snapshot")
     result["state"] = "backup"
     journal(root, result)
     return result
@@ -453,64 +548,16 @@ def save_export(tx):
     )
 
 
-def telemetry(seconds):
-    import time
-
-    if not 5 <= seconds <= 600:
-        raise ValueError("Duration out of range")
-    results = []
-    start = time.monotonic()
-    while time.monotonic() - start < seconds:
-        sample = {
-            "elapsed": time.monotonic() - start,
-            "battery_watts": None,
-            "battery_energy_wh": None,
-            "gpu_clock_mhz": None,
-            "cpu_temp_c": None,
-            "gpu_temp_c": None,
-        }
-        for battery in Path("/sys/class/power_supply").glob("BAT*"):
-            try:
-                if (battery / "status").read_text().strip() == "Discharging":
-                    sample["battery_watts"] = (
-                        int((battery / "power_now").read_text()) / 1e6
-                    )
-            except OSError:
-                pass
-        for sensor in Path("/sys/class/hwmon").glob("hwmon*/temp*_input"):
-            try:
-                temperature = int(sensor.read_text()) / 1000
-                kind = (sensor.parent / "name").read_text().strip()
-                if kind == "amdgpu":
-                    sample["gpu_temp_c"] = max(
-                        temperature, sample["gpu_temp_c"] or temperature
-                    )
-                elif kind in ("k10temp", "acpitz"):
-                    sample["cpu_temp_c"] = max(
-                        temperature, sample["cpu_temp_c"] or temperature
-                    )
-            except OSError:
-                pass
-        for clock in Path("/sys/class/drm").glob("card*/device/pp_dpm_sclk"):
-            try:
-                current = re.search(r"([0-9]+)\s*[Mm][Hh][Zz].*\*", clock.read_text())
-                if current:
-                    sample["gpu_clock_mhz"] = int(current.group(1))
-                    break
-            except OSError:
-                pass
-        results.append(sample)
-        time.sleep(1)
-    return results
-
-
 def running(appid=""):
     if appid and not appid.isdecimal():
         raise ValueError("Expected Steam AppID")
     found = {}
     for env in Path("/proc").glob("[0-9]*/environ"):
         try:
-            data = env.read_bytes().split(b"\0")
+            if env.stat().st_uid != os.getuid():
+                continue
+            with env.open("rb") as stream:
+                data = stream.read(256 * 1024).split(b"\0")
         except OSError:
             continue
         for item in data:
@@ -583,6 +630,31 @@ def diagnostics(target):
             )
         except (OSError, ValueError, AttributeError, StopIteration):
             result["selected_proton"] = None
+        renderer_state = []
+        pids = set(running(target)["pids"])
+        for path in (HOME / ".config/mako-render/runtime-state").glob("*.json"):
+            try:
+                value = json.loads(path.read_text())
+                if value.get("pid") in pids and isinstance(
+                    value.get("frame_generation_active"), bool
+                ):
+                    process = Path("/proc") / str(value["pid"]) / "stat"
+                    ticks = int(process.read_text().rsplit(")", 1)[1].split()[19])
+                    if ticks == value.get("process_start_ticks"):
+                        renderer_state.append(
+                            {
+                                k: value.get(k)
+                                for k in (
+                                    "pid",
+                                    "phase",
+                                    "frame_generation_active",
+                                    "updated_unix_ms",
+                                )
+                            }
+                        )
+            except (OSError, ValueError, TypeError, IndexError):
+                continue
+        result["mako_runtime"] = renderer_state
         result.update(
             game=games(target),
             running=running(target),
@@ -597,19 +669,8 @@ def diagnostics(target):
 
 
 def ensure_closed(appid):
-    if not appid:
-        return
-    if not appid.isdigit():
-        raise ValueError("Expected AppID")
-    for env in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            if any(
-                k + b"=" + appid.encode() in env.read_bytes().split(b"\0")
-                for k in (b"SteamAppId", b"SteamGameId", b"STEAM_COMPAT_APP_ID")
-            ):
-                raise ValueError("Exit the game first")
-        except OSError:
-            continue
+    if appid and running(appid)["state"] != "not_running":
+        raise ValueError("Exit the game first")
 
 
 def replace(src, dst, mode, expected):
@@ -629,8 +690,17 @@ def replace(src, dst, mode, expected):
 
 def journal(root, data):
     temp = root / "manifest.tmp"
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with temp.open("w", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temp, root / "manifest.json")
+    if os.name != "nt":
+        fd = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def checksum(path):
@@ -681,8 +751,25 @@ def change(
         pairs = [(p, None) for p in files(path)]
     else:
         inbox = opdir(tx) / "in"
-        if (opdir(tx) / "manifest.json").exists():
+        receipt = opdir(tx) / "manifest.json"
+        if (
+            receipt.exists()
+            and json.loads(receipt.read_text()).get("state") != "staging"
+        ):
             raise ValueError("Transaction already used")
+        plan_path = opdir(tx) / "upload-plan.json"
+        if plan_path.exists():
+            plan = json.loads(plan_path.read_text())
+            if (
+                plan["path"] != str(writable(path))
+                or plan["folder"] != folder
+                or plan["expected"] != expected
+            ):
+                raise ValueError("Upload plan mismatch")
+            for name, before in plan["before"].items():
+                dest = writable(Path(path) / name if folder else path)
+                if checksum(dest) != before:
+                    raise ValueError("Destination changed after upload preview")
         staged = sorted(inbox.rglob("*"))
         if any(p.is_symlink() for p in staged):
             raise ValueError("Unexpected symlink")
@@ -739,6 +826,7 @@ def change(
     data["state"] = "pending" if expected else "backup"
     journal(root, data)
     if expected:
+        ensure_closed(appid)
         for (dst, src), entry in zip(pairs, data["files"]):
             if checksum(writable(dst)) != entry["before"]:
                 raise ValueError(f"File changed during update: {dst}")
@@ -791,16 +879,28 @@ def rollback(tx):
 
 
 def history():
-    return [
-        {
-            k: v
-            for k, v in json.loads(p.read_text(encoding="utf-8")).items()
-            if k != "files"
-        }
-        for p in sorted(
-            STATE.glob("*/manifest.json"), key=lambda p: p.stat().st_mtime, reverse=True
-        )
-    ]
+    result = []
+    for path in sorted(
+        STATE.glob("*/manifest.json"), key=lambda p: p.stat().st_mtime, reverse=True
+    ):
+        try:
+            result.append(
+                {
+                    k: v
+                    for k, v in json.loads(path.read_text(encoding="utf-8")).items()
+                    if k != "files"
+                }
+            )
+        except (OSError, ValueError, AttributeError):
+            result.append(
+                {
+                    "tx": path.parent.name,
+                    "state": "unreadable",
+                    "source": "",
+                    "appid": "",
+                }
+            )
+    return result
 
 
 @contextmanager
@@ -811,58 +911,3 @@ def lock():
     with (STATE / "lock").open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
-
-
-if __name__ == "__main__":
-    action = sys.argv[1]
-    kwargs = json.loads(base64.b64decode(globals()["payload"]))
-    actions = {
-        fn.__name__: fn
-        for fn in (
-            status,
-            running,
-            save_scan,
-            save_backup,
-            save_export,
-            telemetry,
-            diagnostics,
-            games,
-            proton,
-            logs,
-            stage,
-            inventory,
-            bundle_in,
-            bundle_out,
-            discard,
-            change,
-            rollback,
-            history,
-            restore,
-        )
-    }
-    try:
-        if action in (
-            "stage",
-            "save_backup",
-            "save_export",
-            "change",
-            "rollback",
-            "restore",
-            "bundle_in",
-            "bundle_out",
-            "discard",
-        ):
-            with lock():
-                result = actions[action](**kwargs)
-        else:
-            result = actions[action](**kwargs)
-        print(json.dumps(result, ensure_ascii=False))
-    except (
-        ValueError,
-        OSError,
-        KeyError,
-        subprocess.SubprocessError,
-        zipfile.BadZipFile,
-    ) as e:
-        print(str(e), file=sys.stderr)
-        sys.exit(1)
